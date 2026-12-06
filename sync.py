@@ -1,4 +1,5 @@
 import os
+import hashlib
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
 
@@ -11,7 +12,8 @@ def format_ics_date(ms):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
-    page = browser.new_page()
+    context = browser.new_context(timezone_id="Europe/Paris", locale="fr-FR")
+    page = context.new_page()
     page.goto("https://web.isen-ouest.fr/webAurion/")
 
     # Connexion
@@ -20,14 +22,19 @@ with sync_playwright() as p:
     page.click("button[type='submit'], input[type='submit']")
     page.wait_for_load_state("networkidle")
 
-    # Force le clic sur "Mon planning (apprenant)" même s'il est dans un sous-menu replié
+    # Ouvre "Mon planning (apprenant)"
     page.locator("span.ui-menuitem-text", has_text="Mon planning").first.evaluate("el => el.closest('a').click()")
     page.wait_for_selector(".fc-view")
-    page.wait_for_timeout(2000)
+    page.wait_for_timeout(2500)
 
-    # Récupère les événements sur 12 semaines en cliquant sur "Suivant"
+    # Recule d'une semaine pour garantir la récupération de la semaine en cours
+    if page.locator(".fc-prev-button").is_visible():
+        page.click(".fc-prev-button")
+        page.wait_for_timeout(2000)
+
+    # Récupère les événements sur 13 semaines (semaine précédente/actuelle + 12 suivantes)
     all_events = {}
-    for _ in range(12):
+    for _ in range(13):
         events = page.evaluate("""() => {
             let res = [];
             if (window.jQuery) {
@@ -37,7 +44,7 @@ with sync_playwright() as p:
                 });
             }
             return res.map(e => ({
-                id: e.id || (e.title + e.start),
+                id: e.id || null,
                 title: e.title || 'Cours ISEN',
                 start: e.start ? e.start.valueOf() : null,
                 end: e.end ? e.end.valueOf() : null
@@ -45,9 +52,11 @@ with sync_playwright() as p:
         }""")
         for ev in events:
             if ev["start"]:
-                all_events[str(ev["id"])] = ev
+                # Clé unique stable pour éviter les doublons entre semaines
+                unique_key = str(ev["id"]) if ev["id"] else f"{ev['start']}_{ev['title']}"
+                all_events[unique_key] = ev
         page.click(".fc-next-button")
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(2000)
 
     browser.close()
 
@@ -61,13 +70,14 @@ lines = [
 
 now_str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
-for idx, ev in enumerate(all_events.values()):
+for key, ev in sorted(all_events.items(), key=lambda x: x[1]["start"]):
     start = ev["start"]
     end = ev["end"] or (start + 3600000)
-    title = ev["title"].replace("\n", " - ")
+    title = ev["title"].replace("\n", " - ").replace("\r", "")
+    uid_hash = hashlib.md5(key.encode("utf-8")).hexdigest()
     lines.extend([
         "BEGIN:VEVENT",
-        f"UID:aurion-{idx}-{start}@isen-ouest.fr",
+        f"UID:aurion-{uid_hash}@isen-ouest.fr",
         f"DTSTAMP:{now_str}",
         f"DTSTART:{format_ics_date(start)}",
         f"DTEND:{format_ics_date(end)}",
