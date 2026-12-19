@@ -14,7 +14,7 @@ with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     context = browser.new_context(timezone_id="Europe/Paris", locale="fr-FR")
     page = context.new_page()
-    page.goto("https://web.isen-ouest.fr/webAurion/")
+    page.goto("https://web.isen-ouest.fr/webAurion/", wait_until="domcontentloaded", timeout=60000)
 
     # Connexion
     page.fill("input[name='username'], input[type='text']", USER)
